@@ -13,40 +13,65 @@ local DEFAULT_CELL_ASPECT = 0.5 -- fallback cell width / height ratio
 
 local has_mutool = vim.fn.executable("mutool") == 1
 local cell_aspect = DEFAULT_CELL_ASPECT
-local queried_cell_size = false
 
-local function has_tty()
-	for _, ui in ipairs(api.nvim_list_uis()) do
-		if ui.stdout_tty then
-			return true
-		end
-	end
-	return false
+local ffi_ok, ffi = pcall(require, "ffi")
+if ffi_ok then
+	pcall(ffi.cdef, [[
+		struct oil_columns_winsize {
+			unsigned short ws_row;
+			unsigned short ws_col;
+			unsigned short ws_xpixel;
+			unsigned short ws_ypixel;
+		};
+		int ioctl(int fd, unsigned long request, ...);
+		int open(const char *path, int oflag, ...);
+		int close(int fd);
+	]])
 end
 
----Query the host terminal's exact cell pixel dimensions via XTWINOPS CSI 16 t.
----Works over :connect ssh:// too since vim.tty.request uses nvim_ui_send + TermResponse.
-local function query_cell_aspect(on_update)
-	if not has_tty() or not vim.tty or type(vim.tty.request) ~= "function" then
-		return
+local TIOCGWINSZ = vim.fn.has("mac") == 1 and 0x40087468 or 0x5413
+
+---Read the terminal's exact cell pixel aspect ratio (width / height) via TIOCGWINSZ.
+local function detect_cell_aspect()
+	if not ffi_ok or vim.fn.has("win32") == 1 then
+		return nil
 	end
-	vim.tty.request("\027[16t", { timeout = 300 }, function(resp)
-		local ch, cw = resp:match("^\027%[6;(%d+);(%d+)t$")
-		if ch and cw then
-			local h, w = tonumber(ch), tonumber(cw)
-			if h and w and h > 0 and w > 0 then
-				local aspect = w / h
-				if math.abs(aspect - cell_aspect) > 0.001 then
-					cell_aspect = aspect
-					if on_update then
-						on_update()
-					end
-				end
-			end
-			return true
+	local ws = ffi.new("struct oil_columns_winsize")
+	local function check_fd(fd)
+		if ffi.C.ioctl(fd, TIOCGWINSZ, ws) == 0 and ws.ws_col > 0 and ws.ws_row > 0 and ws.ws_xpixel > 0 and ws.ws_ypixel > 0 then
+			return (ws.ws_xpixel / ws.ws_col) / (ws.ws_ypixel / ws.ws_row)
 		end
-	end)
+	end
+	for _, fd in ipairs({ 1, 2, 0 }) do
+		local ratio = check_fd(fd)
+		if ratio then
+			return ratio
+		end
+	end
+	local fd = ffi.C.open("/dev/tty", 0)
+	if fd >= 0 then
+		local ratio = check_fd(fd)
+		ffi.C.close(fd)
+		return ratio
+	end
 end
+
+local function current_cell_aspect()
+	local configured = require("oil-columns").config.cell_aspect
+	if type(configured) == "number" and configured > 0 then
+		return configured
+	end
+	return cell_aspect
+end
+
+function M.refresh_cell_aspect()
+	local detected = detect_cell_aspect()
+	if detected then
+		cell_aspect = detected
+	end
+end
+
+M.refresh_cell_aspect()
 
 local IMAGE_EXTS = {
 	png = true,
@@ -283,9 +308,11 @@ local function fit_in_pane(pw, img_w, img_h)
 		return nil
 	end
 
-	local w_from_h = max_h * (img_w / img_h) / cell_aspect
-	if w_from_h <= max_w then
-		local cols = math.max(1, math.min(max_w, math.floor(w_from_h + 0.5)))
+	local aspect = current_cell_aspect()
+	local w_from_h = max_h * (img_w / img_h) / aspect
+	local cols_needed = math.ceil(w_from_h)
+	if cols_needed <= max_w then
+		local cols = math.max(1, cols_needed)
 		return {
 			row = sp.row,
 			col = sp.col + math.floor((max_w - cols) / 2),
@@ -294,7 +321,7 @@ local function fit_in_pane(pw, img_w, img_h)
 		}
 	end
 
-	local rows = math.max(1, math.min(max_h, math.floor(max_w * (img_h / img_w) * cell_aspect + 0.5)))
+	local rows = math.max(1, math.min(max_h, math.ceil(max_w * (img_h / img_w) * aspect)))
 	return {
 		row = sp.row + math.floor((max_h - rows) / 2),
 		col = sp.col,
@@ -366,15 +393,6 @@ function M.clear(st)
 	st.img_h = nil
 end
 
-function M.refresh_cell_aspect(st, pw)
-	query_cell_aspect(function()
-		local img = get_ui_img()
-		if img and st and pw then
-			reposition(st, pw, img)
-		end
-	end)
-end
-
 ---Render or clear the preview image in {pw} based on {src_win}'s cursor entry.
 function M.sync(st, src_win, pw)
 	local img = get_ui_img()
@@ -383,11 +401,6 @@ function M.sync(st, src_win, pw)
 	end
 	if api.nvim_get_current_tabpage() ~= api.nvim_win_get_tabpage(pw) then
 		return M.clear(st)
-	end
-
-	if not queried_cell_size then
-		queried_cell_size = true
-		M.refresh_cell_aspect(st, pw)
 	end
 
 	local path = cursor_image_path(src_win)

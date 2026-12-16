@@ -5,12 +5,14 @@ local M = {}
 ---@field ratios integer[] Column widths as in lf's `ratios`: parent, current, preview.
 ---@field preview boolean Open oil's preview on the right.
 ---@field image_preview boolean Render images in the preview pane via `vim.ui.img` (Nvim 0.13+).
+---@field cell_aspect? number Override terminal cell width/height ratio (auto-detected via TIOCGWINSZ when nil).
 
 ---@type oil-columns.Config
 local defaults = {
 	ratios = { 1, 2, 3 },
 	preview = true,
 	image_preview = true,
+	cell_aspect = nil,
 }
 
 ---@type oil-columns.Config
@@ -441,9 +443,8 @@ function M.enable()
 			local st = get_state()
 			apply_ratios(st)
 			if st and valid(st.main) and M.config.image_preview then
-				local pw = preview_win(st)
-				require("oil-columns.image").refresh_cell_aspect(st, pw)
-				schedule_preview_sync(st, st.main, pw)
+				require("oil-columns.image").refresh_cell_aspect()
+				schedule_preview_sync(st, st.main, preview_win(st))
 			end
 		end,
 	})
