@@ -96,21 +96,23 @@ local function clear_image(st)
 	end
 end
 
-local function update_preview_statusline(src_win, pw)
+local function cursor_entry(src_win)
+	if not valid(src_win) then
+		return nil
+	end
+	local buf = api.nvim_win_get_buf(src_win)
+	if vim.bo[buf].filetype ~= "oil" then
+		return nil
+	end
+	local lnum = api.nvim_win_get_cursor(src_win)[1]
+	return require("oil").get_entry_on_line(buf, lnum)
+end
+
+local function update_preview_statusline(pw, entry)
 	if not valid(pw) or api.nvim_win_get_config(pw).relative ~= "" then
 		return
 	end
-	local label
-	if valid(src_win) then
-		local buf = api.nvim_win_get_buf(src_win)
-		if vim.bo[buf].filetype == "oil" then
-			local lnum = api.nvim_win_get_cursor(src_win)[1]
-			local entry = require("oil").get_entry_on_line(buf, lnum)
-			if entry and entry.name then
-				label = entry.name .. (entry.type == "directory" and "/" or "")
-			end
-		end
-	end
+	local label = entry and entry.name and (entry.name .. (entry.type == "directory" and "/" or ""))
 	local stl = label and ("%<" .. label:gsub("%%", "%%%%") .. " %h%w%m%r%=%-14.(%l,%c%V%) %P") or ""
 	if vim.wo[pw].statusline ~= stl then
 		vim.wo[pw].statusline = stl
@@ -118,12 +120,13 @@ local function update_preview_statusline(src_win, pw)
 end
 
 local function sync_preview(st, src_win, pw)
+	local entry = cursor_entry(src_win)
 	if M.config.image_preview then
-		require("oil-columns.image").sync(st, src_win, pw)
+		require("oil-columns.image").sync(st, src_win, pw, entry)
 	else
 		clear_image(st)
 	end
-	update_preview_statusline(src_win, pw)
+	update_preview_statusline(pw, entry)
 end
 
 local function schedule_preview_sync(st, src_win, pw)
@@ -153,6 +156,10 @@ local function close_columns(st, tab)
 		close_win(pw)
 	end
 	st.preview = nil
+	if st.blank_buf and api.nvim_buf_is_valid(st.blank_buf) then
+		pcall(api.nvim_buf_delete, st.blank_buf, { force = true })
+	end
+	st.blank_buf = nil
 end
 
 ---Resize the columns of {st} to `ratios`; the main column takes what's left.
@@ -391,12 +398,53 @@ local function quiet_notify(msg, ...)
 	return notify(msg, ...)
 end
 
+-- Prevent oil.nvim from reading binary image/PDF files as text when we render them.
+local orig_disable_preview
+local wrapped_disable_preview
+
+local function unhook_disable_preview()
+	if not wrapped_disable_preview then
+		return
+	end
+	local ok, oil_cfg = pcall(require, "oil.config")
+	if ok and oil_cfg.preview_win and oil_cfg.preview_win.disable_preview == wrapped_disable_preview then
+		oil_cfg.preview_win.disable_preview = orig_disable_preview
+	end
+	orig_disable_preview = nil
+	wrapped_disable_preview = nil
+end
+
+local function hook_disable_preview()
+	if not M.config.image_preview then
+		return unhook_disable_preview()
+	end
+	local ok, oil_cfg = pcall(require, "oil.config")
+	if not ok or not oil_cfg.preview_win then
+		return
+	end
+	local img = require("oil-columns.image")
+	if not img.available() then
+		return
+	end
+	if oil_cfg.preview_win.disable_preview ~= wrapped_disable_preview then
+		orig_disable_preview = oil_cfg.preview_win.disable_preview
+		wrapped_disable_preview = function(filename)
+			if type(filename) == "string" and img.is_image(filename) then
+				return true
+			end
+			return orig_disable_preview and orig_disable_preview(filename) or false
+		end
+		oil_cfg.preview_win.disable_preview = wrapped_disable_preview
+	end
+end
+
 function M.enable()
 	enabled = true
 	if vim.notify ~= quiet_notify then
 		notify = vim.notify
 		vim.notify = quiet_notify
 	end
+	hook_disable_preview()
 	api.nvim_clear_autocmds({ group = group })
 	api.nvim_create_autocmd("User", { group = group, pattern = "OilEnter", callback = on_oil_enter })
 	api.nvim_create_autocmd("BufWinEnter", { group = group, callback = on_buf_win_enter })
@@ -507,6 +555,7 @@ function M.disable()
 	if vim.notify == quiet_notify then
 		vim.notify = notify
 	end
+	unhook_disable_preview()
 	api.nvim_clear_autocmds({ group = group })
 	for tab, st in pairs(tabs) do
 		if api.nvim_tabpage_is_valid(tab) then

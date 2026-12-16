@@ -12,6 +12,10 @@ local CACHE_LIMIT = 24
 local DEFAULT_CELL_ASPECT = 0.5 -- fallback cell width / height ratio
 
 local has_mutool = vim.fn.executable("mutool") == 1
+local converter_bin = (vim.fn.executable("magick") == 1 and "magick")
+	or (vim.fn.executable("convert") == 1 and "convert")
+	or (vim.fn.executable("sips") == 1 and "sips")
+	or nil
 local cell_aspect = DEFAULT_CELL_ASPECT
 
 local ffi_ok, ffi = pcall(require, "ffi")
@@ -108,18 +112,21 @@ function M.available()
 	return get_ui_img() ~= nil
 end
 
-local function is_pdf(path)
+local function file_ext(path)
 	local ext = path:match("%.([^./\\]+)$")
-	return ext ~= nil and ext:lower() == "pdf"
+	return ext and ext:lower() or nil
+end
+
+local function is_pdf(path)
+	return file_ext(path) == "pdf"
 end
 
 function M.is_image(path)
-	local ext = path:match("%.([^./\\]+)$")
+	local ext = file_ext(path)
 	if not ext then
 		return false
 	end
-	local lower = ext:lower()
-	return IMAGE_EXTS[lower] == true or (has_mutool and lower == "pdf")
+	return IMAGE_EXTS[ext] == true or (has_mutool and ext == "pdf")
 end
 
 local function png_dimensions(data)
@@ -137,43 +144,48 @@ local cache = {}
 ---@type string[]
 local cache_order = {}
 
-local function cache_put(path, entry)
-	if not cache[path] then
-		table.insert(cache_order, path)
-		if #cache_order > CACHE_LIMIT then
-			local oldest = table.remove(cache_order, 1)
-			cache[oldest] = nil
+local function cache_touch(path)
+	for i = #cache_order, 1, -1 do
+		if cache_order[i] == path then
+			table.remove(cache_order, i)
+			break
 		end
+	end
+	table.insert(cache_order, path)
+end
+
+local function cache_put(path, entry)
+	cache_touch(path)
+	if #cache_order > CACHE_LIMIT then
+		local oldest = table.remove(cache_order, 1)
+		cache[oldest] = nil
 	end
 	cache[path] = entry
 end
 
 local function converter_cmd(path, downscale)
-	if is_pdf(path) then
+	local ext = file_ext(path)
+	if ext == "pdf" then
 		if has_mutool then
 			return { "mutool", "draw", "-q", "-F", "png", "-r", PDF_DPI, "-w", tostring(MAX_THUMB_PX), "-o", "-", path, "1" }
 		end
 		return nil
 	end
-	if vim.fn.executable("magick") == 1 then
-		return {
-			"magick",
-			path .. "[0]",
-			"-auto-orient",
-			"-thumbnail",
-			MAX_THUMB_PX .. "x" .. MAX_THUMB_PX .. ">",
-			"png:-",
-		}
-	elseif vim.fn.executable("convert") == 1 then
-		return {
-			"convert",
-			path .. "[0]",
-			"-auto-orient",
-			"-thumbnail",
-			MAX_THUMB_PX .. "x" .. MAX_THUMB_PX .. ">",
-			"png:-",
-		}
-	elseif vim.fn.executable("sips") == 1 then
+	if converter_bin == "magick" or converter_bin == "convert" then
+		local cmd = { converter_bin }
+		if ext == "jpg" or ext == "jpeg" then
+			table.insert(cmd, "-define")
+			table.insert(cmd, "jpeg:size=" .. MAX_THUMB_PX .. "x" .. MAX_THUMB_PX)
+		end
+		table.insert(cmd, path .. "[0]")
+		table.insert(cmd, "-auto-orient")
+		table.insert(cmd, "-thumbnail")
+		table.insert(cmd, MAX_THUMB_PX .. "x" .. MAX_THUMB_PX .. ">")
+		table.insert(cmd, "-quality")
+		table.insert(cmd, "10")
+		table.insert(cmd, "png:-")
+		return cmd
+	elseif converter_bin == "sips" then
 		local out = vim.fn.tempname() .. ".png"
 		if downscale then
 			return { "sips", "-Z", tostring(MAX_THUMB_PX), "-s", "format", "png", path, "--out", out }, out
@@ -223,9 +235,8 @@ local function load_png(st, path, cb)
 	local mtime = stat.mtime and stat.mtime.sec or 0
 	local cached = cache[path]
 	if cached and cached.mtime == mtime and cached.size == stat.size then
-		return vim.schedule(function()
-			cb(cached)
-		end)
+		cache_touch(path)
+		return cb(cached)
 	end
 
 	local function finish(data, err)
@@ -238,13 +249,12 @@ local function load_png(st, path, cb)
 		cb(entry)
 	end
 
-	local is_png = has_png_signature(path)
-	local cmd, out = converter_cmd(path, stat.size > MAX_RAW_PNG_BYTES)
-
-	if is_png and (stat.size <= MAX_RAW_PNG_BYTES or not cmd) then
+	local pdf = is_pdf(path)
+	if not pdf and (stat.size <= MAX_RAW_PNG_BYTES or not converter_bin) and has_png_signature(path) then
 		return read_file_async(path, stat.size, finish)
 	end
 
+	local cmd, out = converter_cmd(path, stat.size > MAX_RAW_PNG_BYTES)
 	if not cmd then
 		return vim.schedule(function()
 			cb(nil, "install ImageMagick to preview non-PNG images")
@@ -267,7 +277,7 @@ local function load_png(st, path, cb)
 	end))
 end
 
-local function cursor_image_path(src_win)
+local function cursor_image_path(src_win, entry)
 	if not src_win or not api.nvim_win_is_valid(src_win) then
 		return nil
 	end
@@ -280,8 +290,10 @@ local function cursor_image_path(src_win)
 	if not dir then
 		return nil
 	end
-	local lnum = api.nvim_win_get_cursor(src_win)[1]
-	local entry = oil.get_entry_on_line(buf, lnum)
+	if not entry then
+		local lnum = api.nvim_win_get_cursor(src_win)[1]
+		entry = oil.get_entry_on_line(buf, lnum)
+	end
 	if not entry or entry.type == "directory" then
 		return nil
 	end
@@ -393,8 +405,22 @@ function M.clear(st)
 	st.img_h = nil
 end
 
+local function get_blank_buf(st)
+	if st.blank_buf and api.nvim_buf_is_valid(st.blank_buf) then
+		api.nvim_buf_clear_namespace(st.blank_buf, ns, 0, -1)
+		return st.blank_buf
+	end
+	local blank = api.nvim_create_buf(false, true)
+	vim.bo[blank].bufhidden = "hide"
+	vim.bo[blank].buftype = "nofile"
+	vim.bo[blank].swapfile = false
+	vim.bo[blank].modifiable = false
+	st.blank_buf = blank
+	return blank
+end
+
 ---Render or clear the preview image in {pw} based on {src_win}'s cursor entry.
-function M.sync(st, src_win, pw)
+function M.sync(st, src_win, pw, cursor_entry)
 	local img = get_ui_img()
 	if not img or not st or not pw or not api.nvim_win_is_valid(pw) then
 		return M.clear(st)
@@ -403,7 +429,7 @@ function M.sync(st, src_win, pw)
 		return M.clear(st)
 	end
 
-	local path = cursor_image_path(src_win)
+	local path = cursor_image_path(src_win, cursor_entry)
 	if not path then
 		return M.clear(st)
 	end
@@ -417,15 +443,12 @@ function M.sync(st, src_win, pw)
 	M.clear(st)
 	local serial = st.img_serial
 
-	local blank = api.nvim_create_buf(false, true)
-	vim.bo[blank].bufhidden = "wipe"
-	vim.bo[blank].buftype = "nofile"
-	vim.bo[blank].swapfile = false
-	vim.bo[blank].modifiable = false
-
+	local blank = get_blank_buf(st)
 	st.img_buf = blank
 	st.img_path = path
-	api.nvim_win_set_buf(pw, blank)
+	if api.nvim_win_get_buf(pw) ~= blank then
+		api.nvim_win_set_buf(pw, blank)
+	end
 
 	load_png(st, path, function(entry, err)
 		if st.img_serial ~= serial then
