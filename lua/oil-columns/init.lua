@@ -441,7 +441,9 @@ function M.enable()
 			local st = get_state()
 			apply_ratios(st)
 			if st and valid(st.main) and M.config.image_preview then
-				schedule_preview_sync(st, st.main, preview_win(st))
+				local pw = preview_win(st)
+				require("oil-columns.image").refresh_cell_aspect(st, pw)
+				schedule_preview_sync(st, st.main, pw)
 			end
 		end,
 	})

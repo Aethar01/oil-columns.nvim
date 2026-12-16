@@ -9,9 +9,44 @@ local MAX_RAW_PNG_BYTES = 512 * 1024
 local MAX_THUMB_PX = 1024
 local PDF_DPI = "120"
 local CACHE_LIMIT = 24
-local CELL_ASPECT = 0.5 -- typical terminal cell width / height ratio
+local DEFAULT_CELL_ASPECT = 0.5 -- fallback cell width / height ratio
 
 local has_mutool = vim.fn.executable("mutool") == 1
+local cell_aspect = DEFAULT_CELL_ASPECT
+local queried_cell_size = false
+
+local function has_tty()
+	for _, ui in ipairs(api.nvim_list_uis()) do
+		if ui.stdout_tty then
+			return true
+		end
+	end
+	return false
+end
+
+---Query the host terminal's exact cell pixel dimensions via XTWINOPS CSI 16 t.
+---Works over :connect ssh:// too since vim.tty.request uses nvim_ui_send + TermResponse.
+local function query_cell_aspect(on_update)
+	if not has_tty() or not vim.tty or type(vim.tty.request) ~= "function" then
+		return
+	end
+	vim.tty.request("\027[16t", { timeout = 300 }, function(resp)
+		local ch, cw = resp:match("^\027%[6;(%d+);(%d+)t$")
+		if ch and cw then
+			local h, w = tonumber(ch), tonumber(cw)
+			if h and w and h > 0 and w > 0 then
+				local aspect = w / h
+				if math.abs(aspect - cell_aspect) > 0.001 then
+					cell_aspect = aspect
+					if on_update then
+						on_update()
+					end
+				end
+			end
+			return true
+		end
+	end)
+end
 
 local IMAGE_EXTS = {
 	png = true,
@@ -232,6 +267,9 @@ local function cursor_image_path(src_win)
 	return path
 end
 
+---Compute placement opts for {pw}. Passes ONLY width or ONLY height so the
+---terminal preserves the image's exact pixel aspect ratio without stretching.
+---@return vim.ui.img.Opts?
 local function fit_in_pane(pw, img_w, img_h)
 	local sp = vim.fn.screenpos(pw, 1, 1)
 	if not sp or sp.row < 1 or sp.col < 1 then
@@ -245,19 +283,55 @@ local function fit_in_pane(pw, img_w, img_h)
 		return nil
 	end
 
-	local w_from_h = max_h * (img_w / img_h) / CELL_ASPECT
-	local cols, rows
+	local w_from_h = max_h * (img_w / img_h) / cell_aspect
 	if w_from_h <= max_w then
-		cols = math.max(1, math.floor(w_from_h))
-		rows = math.max(1, max_h)
-	else
-		cols = math.max(1, max_w)
-		rows = math.max(1, math.floor(max_w * (img_h / img_w) * CELL_ASPECT))
+		local cols = math.max(1, math.min(max_w, math.floor(w_from_h + 0.5)))
+		return {
+			row = sp.row,
+			col = sp.col + math.floor((max_w - cols) / 2),
+			height = max_h,
+			zindex = 1,
+		}
 	end
 
-	local row = sp.row + math.floor((max_h - rows) / 2)
-	local col = sp.col + math.floor((max_w - cols) / 2)
-	return row, col, cols, rows
+	local rows = math.max(1, math.min(max_h, math.floor(max_w * (img_h / img_w) * cell_aspect + 0.5)))
+	return {
+		row = sp.row + math.floor((max_h - rows) / 2),
+		col = sp.col,
+		width = max_w,
+		zindex = 1,
+	}
+end
+
+local function same_opts(a, b)
+	return a ~= nil
+		and a.row == b.row
+		and a.col == b.col
+		and a.width == b.width
+		and a.height == b.height
+end
+
+local function reposition(st, pw, img)
+	if not st.img_id or not api.nvim_win_is_valid(pw) then
+		return
+	end
+	vim.cmd("redraw")
+	local opts = fit_in_pane(pw, st.img_w, st.img_h)
+	if not opts then
+		return
+	end
+	local cur = img.get(st.img_id)
+	if same_opts(cur, opts) then
+		return
+	end
+	-- vim.ui.img.set(id, opts) merges old opts; if the constraining axis flipped
+	-- (width <-> height), recreate so both keys aren't sent together.
+	if cur and (cur.width ~= nil) == (opts.width ~= nil) then
+		img.set(st.img_id, opts)
+	elseif st.img_data then
+		pcall(img.del, st.img_id)
+		st.img_id = img.set(st.img_data, opts)
+	end
 end
 
 local function show_error(buf, err)
@@ -287,8 +361,18 @@ function M.clear(st)
 	end
 	st.img_path = nil
 	st.img_buf = nil
+	st.img_data = nil
 	st.img_w = nil
 	st.img_h = nil
+end
+
+function M.refresh_cell_aspect(st, pw)
+	query_cell_aspect(function()
+		local img = get_ui_img()
+		if img and st and pw then
+			reposition(st, pw, img)
+		end
+	end)
 end
 
 ---Render or clear the preview image in {pw} based on {src_win}'s cursor entry.
@@ -301,6 +385,11 @@ function M.sync(st, src_win, pw)
 		return M.clear(st)
 	end
 
+	if not queried_cell_size then
+		queried_cell_size = true
+		M.refresh_cell_aspect(st, pw)
+	end
+
 	local path = cursor_image_path(src_win)
 	if not path then
 		return M.clear(st)
@@ -308,14 +397,7 @@ function M.sync(st, src_win, pw)
 
 	-- Already showing this exact image: reposition in-place if pane size/pos changed.
 	if st.img_id and st.img_path == path and st.img_buf and api.nvim_win_get_buf(pw) == st.img_buf then
-		vim.cmd("redraw")
-		local row, col, cols, rows = fit_in_pane(pw, st.img_w, st.img_h)
-		if row then
-			local cur = img.get(st.img_id)
-			if not cur or cur.row ~= row or cur.col ~= col or cur.width ~= cols or cur.height ~= rows then
-				img.set(st.img_id, { row = row, col = col, width = cols, height = rows, zindex = 1 })
-			end
-		end
+		reposition(st, pw, img)
 		return
 	end
 
@@ -351,19 +433,14 @@ function M.sync(st, src_win, pw)
 		end
 
 		vim.cmd("redraw")
-		local row, col, cols, rows = fit_in_pane(pw, entry.w, entry.h)
-		if not row then
+		local opts = fit_in_pane(pw, entry.w, entry.h)
+		if not opts then
 			return
 		end
 		st.img_w = entry.w
 		st.img_h = entry.h
-		st.img_id = img.set(entry.data, {
-			row = row,
-			col = col,
-			width = cols,
-			height = rows,
-			zindex = 1,
-		})
+		st.img_data = entry.data
+		st.img_id = img.set(entry.data, opts)
 	end)
 end
 
