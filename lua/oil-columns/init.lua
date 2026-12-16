@@ -180,22 +180,65 @@ local function on_event(args)
 	end)
 end
 
+-- Oil reports unreadable directories (e.g. EACCES) with an error message even
+-- when they are only being previewed. Show those in the pane instead.
+local notify
+local ns = api.nvim_create_namespace("oil-columns")
+
+local function shown_in_main(buf)
+	for _, st in pairs(tabs) do
+		if valid(st.main) and api.nvim_win_get_buf(st.main) == buf then
+			return true
+		end
+	end
+	return false
+end
+
+local function quiet_notify(msg, ...)
+	local name, err
+	if type(msg) == "string" then
+		name, err = msg:match("^Error rendering oil buffer (%S+): (.*)$")
+	end
+	local buf = name and vim.fn.bufnr(name)
+	if buf and buf > 0 and not shown_in_main(buf) then
+		api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+		api.nvim_buf_set_extmark(buf, ns, 0, 0, { virt_text = { { err, "ErrorMsg" } } })
+		return
+	end
+	return notify(msg, ...)
+end
+
 function M.enable()
 	enabled = true
+	if vim.notify ~= quiet_notify then
+		notify = vim.notify
+		vim.notify = quiet_notify
+	end
 	api.nvim_clear_autocmds({ group = group })
 	api.nvim_create_autocmd("User", { group = group, pattern = "OilEnter", callback = on_event })
 	api.nvim_create_autocmd("BufWinEnter", { group = group, callback = on_event })
-	-- The parent column is display-only: bounce focus back to the main column.
+	-- The side columns are display-only: bounce focus back to the main column.
 	api.nvim_create_autocmd("WinEnter", {
 		group = group,
 		callback = function()
 			local st = state()
-			if api.nvim_get_current_win() == st.parent and valid(st.main) then
+			local win = api.nvim_get_current_win()
+			if (win == st.parent or win == preview_win()) and valid(st.main) then
 				vim.schedule(function()
 					if valid(st.main) then
 						api.nvim_set_current_win(st.main)
 					end
 				end)
+			end
+		end,
+	})
+	-- Close the side columns first so :q acts on the last window.
+	api.nvim_create_autocmd("QuitPre", {
+		group = group,
+		callback = function()
+			local st = state()
+			if api.nvim_get_current_win() == st.main and not vim.bo.modified then
+				close_columns(st)
 			end
 		end,
 	})
@@ -232,6 +275,9 @@ end
 
 function M.disable()
 	enabled = false
+	if vim.notify == quiet_notify then
+		vim.notify = notify
+	end
 	api.nvim_clear_autocmds({ group = group })
 	close_columns(state())
 end
