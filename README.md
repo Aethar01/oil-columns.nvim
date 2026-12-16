@@ -2,7 +2,7 @@
 
 lf/ranger-style columns for [oil.nvim](https://github.com/stevearc/oil.nvim): parent | current | preview.
 
-The side columns are display-only (focus stays in the middle), `:q` closes all three, and unreadable directories show their error in the pane instead of as a message. Floating oil windows just get the preview.
+The side columns are display-only (focus stays in the middle), `:q` closes all three, images render in the preview pane via `vim.ui.img` (Nvim 0.13+, with ImageMagick/`sips` for non-PNGs), and unreadable directories show their error in the pane instead of as a message. Floating oil windows just get the preview.
 
 ## Install
 
@@ -23,6 +23,7 @@ Defaults:
 require("oil-columns").setup({
 	ratios = { 1, 2, 3 }, -- parent : current : preview widths, like lf's `ratios`
 	preview = true,       -- oil's preview window, on the right
+	image_preview = true, -- render images in the preview pane via vim.ui.img (Nvim 0.13+)
 })
 ```
 

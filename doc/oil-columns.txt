@@ -11,6 +11,7 @@ Required, enables the columns. Defaults: >lua
     require("oil-columns").setup({
       ratios = { 1, 2, 3 }, -- parent : current : preview, like lf's `ratios`
       preview = true,       -- oil's preview window, on the right
+      image_preview = true, -- render images in the preview pane via vim.ui.img
     })
 <
 COMMANDS                                                         *:OilColumns*
