@@ -1,14 +1,17 @@
--- Image preview in oil's preview window via Neovim 0.13+'s vim.ui.img API.
+-- Image and PDF preview in oil's preview window via Neovim 0.13+'s vim.ui.img API.
 local M = {}
 
 local api = vim.api
 local uv = vim.uv or vim.loop
 
 local PNG_SIG = "\137PNG\r\n\26\n"
-local MAX_RAW_PNG_BYTES = 2 * 1024 * 1024
+local MAX_RAW_PNG_BYTES = 512 * 1024
 local MAX_THUMB_PX = 1024
+local PDF_DPI = "120"
 local CACHE_LIMIT = 24
 local CELL_ASPECT = 0.5 -- typical terminal cell width / height ratio
+
+local has_mutool = vim.fn.executable("mutool") == 1
 
 local IMAGE_EXTS = {
 	png = true,
@@ -45,9 +48,18 @@ function M.available()
 	return get_ui_img() ~= nil
 end
 
+local function is_pdf(path)
+	local ext = path:match("%.([^./\\]+)$")
+	return ext ~= nil and ext:lower() == "pdf"
+end
+
 function M.is_image(path)
 	local ext = path:match("%.([^./\\]+)$")
-	return ext ~= nil and IMAGE_EXTS[ext:lower()] == true
+	if not ext then
+		return false
+	end
+	local lower = ext:lower()
+	return IMAGE_EXTS[lower] == true or (has_mutool and lower == "pdf")
 end
 
 local function png_dimensions(data)
@@ -77,6 +89,12 @@ local function cache_put(path, entry)
 end
 
 local function converter_cmd(path, downscale)
+	if is_pdf(path) then
+		if has_mutool then
+			return { "mutool", "draw", "-q", "-F", "png", "-r", PDF_DPI, "-w", tostring(MAX_THUMB_PX), "-o", "-", path, "1" }
+		end
+		return nil
+	end
 	if vim.fn.executable("magick") == 1 then
 		return {
 			"magick",

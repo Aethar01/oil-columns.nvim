@@ -94,14 +94,37 @@ local function clear_image(st)
 	end
 end
 
-local function sync_image(st, src_win, pw)
-	if not M.config.image_preview then
-		return clear_image(st)
+local function update_preview_statusline(src_win, pw)
+	if not valid(pw) or api.nvim_win_get_config(pw).relative ~= "" then
+		return
 	end
-	require("oil-columns.image").sync(st, src_win, pw)
+	local label
+	if valid(src_win) then
+		local buf = api.nvim_win_get_buf(src_win)
+		if vim.bo[buf].filetype == "oil" then
+			local lnum = api.nvim_win_get_cursor(src_win)[1]
+			local entry = require("oil").get_entry_on_line(buf, lnum)
+			if entry and entry.name then
+				label = entry.name .. (entry.type == "directory" and "/" or "")
+			end
+		end
+	end
+	local stl = label and ("%<" .. label:gsub("%%", "%%%%") .. " %h%w%m%r%=%-14.(%l,%c%V%) %P") or ""
+	if vim.wo[pw].statusline ~= stl then
+		vim.wo[pw].statusline = stl
+	end
 end
 
-local function schedule_image_sync(st, src_win, pw)
+local function sync_preview(st, src_win, pw)
+	if M.config.image_preview then
+		require("oil-columns.image").sync(st, src_win, pw)
+	else
+		clear_image(st)
+	end
+	update_preview_statusline(src_win, pw)
+end
+
+local function schedule_preview_sync(st, src_win, pw)
 	if not st or st.img_sync_scheduled then
 		return
 	end
@@ -113,7 +136,7 @@ local function schedule_image_sync(st, src_win, pw)
 		end
 		local win = valid(pw) and pw or preview_win(st)
 		local src = valid(src_win) and src_win or (win and vim.w[win].oil_source_win) or st.main
-		sync_image(st, src, win)
+		sync_preview(st, src, win)
 	end)
 end
 
@@ -221,10 +244,10 @@ local function sync(win)
 				st.opening_preview = true
 				require("oil").open_preview(nil, function()
 					st.opening_preview = false
-					sync_image(st, win, preview_win(st))
+					sync_preview(st, win, preview_win(st))
 				end)
 			elseif pw then
-				sync_image(st, win, pw)
+				sync_preview(st, win, pw)
 			end
 		end
 		return
@@ -265,11 +288,11 @@ local function sync(win)
 			st.opening_preview = false
 			local new_pw = preview_win(st)
 			apply_ratios(st, new_pw)
-			sync_image(st, win, new_pw)
+			sync_preview(st, win, new_pw)
 		end)
 	else
 		apply_ratios(st, pw)
-		sync_image(st, win, pw)
+		sync_preview(st, win, pw)
 	end
 end
 
@@ -314,12 +337,10 @@ local function on_buf_win_enter(args)
 		return
 	end
 	if vim.wo[win].previewwindow and vim.w[win].oil_preview then
-		if M.config.image_preview then
-			local st = state()
-			if buf ~= st.img_buf then
-				clear_image(st)
-				schedule_image_sync(st, vim.w[win].oil_source_win or st.main, win)
-			end
+		local st = state()
+		if buf ~= st.img_buf then
+			clear_image(st)
+			schedule_preview_sync(st, vim.w[win].oil_source_win or st.main, win)
 		end
 		return
 	end
@@ -394,9 +415,7 @@ function M.enable()
 						end
 					end)
 				elseif win == st.main then
-					if M.config.image_preview then
-						schedule_image_sync(st, st.main, preview_win(st))
-					end
+					schedule_preview_sync(st, st.main, preview_win(st))
 				else
 					-- Focus moved to another split or floating picker: don't leave image over it.
 					clear_image(st)
@@ -422,7 +441,7 @@ function M.enable()
 			local st = get_state()
 			apply_ratios(st)
 			if st and valid(st.main) and M.config.image_preview then
-				schedule_image_sync(st, st.main, preview_win(st))
+				schedule_preview_sync(st, st.main, preview_win(st))
 			end
 		end,
 	})
@@ -437,7 +456,7 @@ function M.enable()
 		callback = function()
 			local st = get_state()
 			if st and valid(st.main) and api.nvim_get_current_win() == st.main and M.config.image_preview then
-				schedule_image_sync(st, st.main, preview_win(st))
+				schedule_preview_sync(st, st.main, preview_win(st))
 			end
 		end,
 	})
