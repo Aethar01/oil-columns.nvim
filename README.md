@@ -2,7 +2,7 @@
 
 lf/ranger-style columns for [oil.nvim](https://github.com/stevearc/oil.nvim): parent | current | preview.
 
-The parent column is a normal oil buffer, so editing and `:w` work as usual. Floating oil windows are left alone.
+The parent column is a normal oil buffer, so editing and `:w` work as usual. Floating oil windows just get the preview.
 
 ## Install
 

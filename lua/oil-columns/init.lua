@@ -120,7 +120,15 @@ end
 
 ---Lay out columns around {win} if it shows a ready oil directory.
 local function sync(win)
-	if not enabled or not valid(win) or api.nvim_win_get_config(win).relative ~= "" then
+	if not enabled or not valid(win) then
+		return
+	end
+	if api.nvim_win_get_config(win).relative ~= "" then
+		-- Floating oil: no parent column, but oil can place a preview beside it
+		local buf = api.nvim_win_get_buf(win)
+		if M.config.preview and vim.bo[buf].filetype == "oil" and vim.b[buf].oil_ready and not preview_win() then
+			require("oil").open_preview()
+		end
 		return
 	end
 	local st = state()
