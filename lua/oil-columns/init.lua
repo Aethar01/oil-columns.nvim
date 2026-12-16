@@ -2,13 +2,13 @@
 local M = {}
 
 ---@class oil-columns.Config
----@field parent { width: number } Width: a fraction of the editor (< 1) or columns.
----@field preview { enabled: boolean, width: number } Open oil's preview on the right.
+---@field ratios integer[] Column widths as in lf's `ratios`: parent, current, preview.
+---@field preview boolean Open oil's preview on the right.
 
 ---@type oil-columns.Config
 local defaults = {
-	parent = { width = 0.2 },
-	preview = { enabled = true, width = 0.4 },
+	ratios = { 1, 2, 3 },
+	preview = true,
 }
 
 ---@type oil-columns.Config
@@ -58,8 +58,18 @@ local function close_columns(st)
 	end
 end
 
-local function width(w)
-	return math.max(10, w < 1 and math.floor(vim.o.columns * w) or w)
+---Resize the columns of {st} to `ratios`; the main column takes what's left.
+local function apply_ratios(st)
+	local r = M.config.ratios
+	local pw = preview_win()
+	local total = r[2] + (valid(st.parent) and r[1] or 0) + (pw and r[3] or 0)
+	local function set(win, ratio)
+		if valid(win) then
+			api.nvim_win_set_width(win, math.max(1, math.floor(vim.o.columns * ratio / total)))
+		end
+	end
+	set(st.parent, r[1])
+	set(pw, r[3])
 end
 
 ---Put the parent column's cursor on the entry named {name}.
@@ -87,7 +97,7 @@ local function update_parent(st, win, dir)
 	if not valid(st.parent) then
 		local scratch = api.nvim_create_buf(false, true)
 		vim.bo[scratch].bufhidden = "wipe"
-		st.parent = api.nvim_open_win(scratch, false, { split = "left", win = win, width = width(M.config.parent.width) })
+		st.parent = api.nvim_open_win(scratch, false, { split = "left", win = win })
 		vim.wo[st.parent].winfixwidth = true
 		vim.wo[st.parent].cursorline = true
 	end
@@ -142,14 +152,12 @@ local function sync(win)
 	end
 
 	-- Oil keeps an existing preview in sync with the cursor itself
-	if M.config.preview.enabled and api.nvim_get_current_win() == win and not preview_win() then
-		require("oil").open_preview({ vertical = true, split = "botright" }, function(err)
-			local pw = not err and preview_win()
-			if pw then
-				api.nvim_win_set_width(pw, width(M.config.preview.width))
-			end
+	if M.config.preview and api.nvim_get_current_win() == win and not preview_win() then
+		require("oil").open_preview({ vertical = true, split = "botright" }, function()
+			apply_ratios(st)
 		end)
 	end
+	apply_ratios(st)
 end
 
 -- Sync the current window, but only if it still shows the buffer the event was
@@ -181,6 +189,12 @@ function M.enable()
 					end
 				end)
 			end
+		end,
+	})
+	api.nvim_create_autocmd("VimResized", {
+		group = group,
+		callback = function()
+			apply_ratios(state())
 		end,
 	})
 	api.nvim_create_autocmd("TabClosed", {

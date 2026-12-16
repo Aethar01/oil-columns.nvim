@@ -21,8 +21,8 @@ Defaults:
 
 ```lua
 require("oil-columns").setup({
-	parent = { width = 0.2 },                  -- fraction of the editor (< 1) or columns
-	preview = { enabled = true, width = 0.4 }, -- oil's preview window, on the right
+	ratios = { 1, 2, 3 }, -- parent : current : preview widths, like lf's `ratios`
+	preview = true,       -- oil's preview window, on the right
 })
 ```
 
