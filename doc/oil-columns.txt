@@ -1,0 +1,26 @@
+*oil-columns.txt*  lf/ranger-style columns for oil.nvim
+
+                                                *oil-columns* *oil-columns.nvim*
+Shows oil.nvim directories as: parent | current | preview. The parent column
+is a normal oil buffer with the cursor on the current directory. Floating oil
+windows and non-local adapters (ssh, trash) get no parent column.
+
+SETUP                                                    *oil-columns.setup()*
+
+Required, enables the columns. Defaults: >lua
+    require("oil-columns").setup({
+      parent = { width = 0.2 },                  -- fraction (< 1) or columns
+      preview = { enabled = true, width = 0.4 }, -- oil's preview, on the right
+    })
+<
+COMMANDS                                                         *:OilColumns*
+
+:OilColumns [enable|disable|toggle]     Default: toggle.
+
+LUA API
+
+require("oil-columns").enable()
+require("oil-columns").disable()
+require("oil-columns").toggle()
+
+ vim:tw=78:ts=8:ft=help:norl:
